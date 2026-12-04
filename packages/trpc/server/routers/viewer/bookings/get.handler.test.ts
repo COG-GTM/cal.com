@@ -553,7 +553,7 @@ describe("getBookings - PBAC Permission Checks", () => {
       mockPrisma.booking.groupBy = vi.fn().mockResolvedValue([
         { recurringEventId: "rec-a", status: "ACCEPTED", startTime: d2, _count: { recurringEventId: 2 } },
         { recurringEventId: "rec-a", status: "CANCELLED", startTime: d1, _count: { recurringEventId: 1 } },
-        { recurringEventId: "rec-b", status: "PENDING", startTime: d3, _count: { recurringEventId: 1 } },
+        { recurringEventId: "", status: "PENDING", startTime: d3, _count: { recurringEventId: 1 } },
       ]);
 
       const result = await getBookings({
@@ -567,6 +567,14 @@ describe("getBookings - PBAC Permission Checks", () => {
       });
 
       expect(mockPrisma.booking.groupBy).toHaveBeenCalledTimes(1);
+      expect(mockPrisma.booking.groupBy).toHaveBeenCalledWith({
+        by: ["recurringEventId", "status", "startTime"],
+        _count: { recurringEventId: true },
+        where: {
+          recurringEventId: { not: { equals: null } },
+          userId: mockUser.id,
+        },
+      });
       expect(result.recurringInfo).toEqual([
         {
           recurringEventId: "rec-a",
@@ -581,7 +589,7 @@ describe("getBookings - PBAC Permission Checks", () => {
           },
         },
         {
-          recurringEventId: "rec-b",
+          recurringEventId: "",
           count: 1,
           firstDate: d3,
           bookings: {

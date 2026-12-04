@@ -378,295 +378,8 @@ export async function getBookings({
 
   log.debug(`Get bookings for user ${user.id} SQL:`, getBookingsUnionCompiled.sql);
 
-  const fetchEnrichedBookings = async () => {
-    const bookingsFromUnion = (await kysely.executeQuery(getBookingsUnionCompiled)).rows;
-    const plainBookings = bookingsFromUnion?.length
-      ? await kysely
-          .selectFrom("Booking")
-          .where(
-            "id",
-            "in",
-            bookingsFromUnion.map((booking) => booking.id)
-          )
-          .select((eb) => [
-            "Booking.id",
-            "Booking.title",
-            "Booking.userPrimaryEmail",
-            "Booking.description",
-            "Booking.customInputs",
-            "Booking.startTime",
-            "Booking.createdAt",
-            "Booking.updatedAt",
-            "Booking.endTime",
-            "Booking.metadata",
-            "Booking.uid",
-            eb
-              .cast<Prisma.JsonValue>(
-                // Target TypeScript type
-                eb.ref("Booking.responses"), // Source column
-                "jsonb" // Target SQL type
-              )
-              .as("responses"),
-            "Booking.recurringEventId",
-            "Booking.location",
-            eb
-              .cast<BookingStatus>(
-                eb
-                  .case()
-                  .when("Booking.status", "=", "cancelled")
-                  .then(BookingStatus.CANCELLED)
-                  .when("Booking.status", "=", "accepted")
-                  .then(BookingStatus.ACCEPTED)
-                  .when("Booking.status", "=", "rejected")
-                  .then(BookingStatus.REJECTED)
-                  .when("Booking.status", "=", "pending")
-                  .then(BookingStatus.PENDING)
-                  .when("Booking.status", "=", "awaiting_host")
-                  .then(BookingStatus.AWAITING_HOST)
-                  .else(BookingStatus.PENDING)
-                  .end(), // End of CASE expression
-                "varchar"
-              )
-              .as("status"),
-            "Booking.paid",
-            "Booking.fromReschedule",
-            "Booking.rescheduled",
-            "Booking.rescheduledBy",
-            "Booking.cancelledBy",
-            "Booking.isRecorded",
-            "Booking.cancellationReason",
-            "Booking.rejectionReason",
-            jsonObjectFrom(
-              eb
-                .selectFrom("App_RoutingForms_FormResponse")
-                .select("id")
-                .whereRef("App_RoutingForms_FormResponse.routedToBookingUid", "=", "Booking.uid")
-            ).as("routedFromRoutingFormReponse"),
-            jsonObjectFrom(
-              eb
-                .selectFrom("EventType")
-                .select((eb) => [
-                  "EventType.slug",
-                  "EventType.id",
-                  "EventType.title",
-                  "EventType.eventName",
-                  "EventType.price",
-                  "EventType.recurringEvent",
-                  "EventType.currency",
-                  "EventType.metadata",
-                  "EventType.disableGuests",
-                  "EventType.bookingFields",
-                  "EventType.seatsPerTimeSlot",
-                  "EventType.seatsShowAttendees",
-                  "EventType.seatsShowAvailabilityCount",
-                  "EventType.eventTypeColor",
-                  "EventType.customReplyToEmail",
-                  "EventType.allowReschedulingPastBookings",
-                  "EventType.hideOrganizerEmail",
-                  "EventType.disableCancelling",
-                  "EventType.disableRescheduling",
-                  "EventType.minimumRescheduleNotice",
-                  "EventType.teamId",
-                  "EventType.parentId",
-                  eb
-                    .cast<SchedulingType | null>(
-                      eb
-                        .case()
-                        .when("EventType.schedulingType", "=", "roundRobin")
-                        .then(SchedulingType.ROUND_ROBIN)
-                        .when("EventType.schedulingType", "=", "collective")
-                        .then(SchedulingType.COLLECTIVE)
-                        .when("EventType.schedulingType", "=", "managed")
-                        .then(SchedulingType.MANAGED)
-                        .else(null)
-                        .end(),
-                      "varchar" // Or 'text' - use the actual SQL data type
-                    )
-                    .as("schedulingType"),
-                  jsonArrayFrom(
-                    eb
-                      .selectFrom("Host")
-                      .select((eb) => [
-                        "Host.userId",
-                        jsonObjectFrom(
-                          eb
-                            .selectFrom("users")
-                            .select(["users.id", "users.email"])
-                            .whereRef("Host.userId", "=", "users.id")
-                        ).as("user"),
-                      ])
-                      .whereRef("Host.eventTypeId", "=", "EventType.id")
-                  ).as("hosts"),
-                  "EventType.length",
-                  jsonObjectFrom(
-                    eb
-                      .selectFrom("Team")
-                      .select(["Team.id", "Team.name", "Team.slug"])
-                      .whereRef("EventType.teamId", "=", "Team.id")
-                  ).as("team"),
-                  jsonArrayFrom(
-                    eb
-                      .selectFrom("HostGroup")
-                      .select(["HostGroup.id", "HostGroup.name"])
-                      .whereRef("HostGroup.eventTypeId", "=", "EventType.id")
-                  ).as("hostGroups"),
-                ])
-                .whereRef("EventType.id", "=", "Booking.eventTypeId")
-            ).as("eventType"),
-            jsonArrayFrom(
-              eb
-                .selectFrom("BookingReference")
-                .selectAll()
-                .whereRef("BookingReference.bookingId", "=", "Booking.id")
-            ).as("references"),
-            jsonArrayFrom(
-              eb
-                .selectFrom("Payment")
-                .select([
-                  "Payment.paymentOption",
-                  "Payment.amount",
-                  "Payment.currency",
-                  "Payment.success",
-                  "Payment.appId",
-                  "Payment.refunded",
-                ])
-                .whereRef("Payment.bookingId", "=", "Booking.id")
-            ).as("payment"),
-            jsonObjectFrom(
-              eb
-                .selectFrom("users")
-                .select([
-                  "users.id",
-                  "users.name",
-                  "users.email",
-                  "users.avatarUrl",
-                  "users.username",
-                  "users.timeZone",
-                ])
-                .whereRef("Booking.userId", "=", "users.id")
-            ).as("user"),
-            jsonArrayFrom(
-              eb.selectFrom("Attendee").selectAll().whereRef("Attendee.bookingId", "=", "Booking.id")
-            ).as("attendees"),
-            jsonArrayFrom(
-              eb
-                .selectFrom("BookingSeat")
-                .select((eb) => [
-                  "BookingSeat.referenceUid",
-                  jsonObjectFrom(
-                    eb
-                      .selectFrom("Attendee")
-                      .select(["Attendee.email"])
-                      .whereRef("BookingSeat.attendeeId", "=", "Attendee.id")
-                  ).as("attendee"),
-                ])
-                .whereRef("BookingSeat.bookingId", "=", "Booking.id")
-            ).as("seatsReferences"),
-            jsonArrayFrom(
-              eb
-                .selectFrom("AssignmentReason")
-                .selectAll()
-                .whereRef("AssignmentReason.bookingId", "=", "Booking.id")
-                .orderBy("AssignmentReason.createdAt", "asc")
-            ).as("assignmentReasonSortedByCreatedAt"),
-            jsonObjectFrom(
-              eb
-                .selectFrom("BookingReport")
-                .select([
-                  "BookingReport.id",
-                  "BookingReport.reportedById",
-                  "BookingReport.reason",
-                  "BookingReport.description",
-                  "BookingReport.createdAt",
-                ])
-                .whereRef("BookingReport.bookingUid", "=", "Booking.uid")
-            ).as("report"),
-          ])
-          .orderBy(orderBy.key, orderBy.order)
-          .execute()
-      : [];
-
-    // Now enrich bookings with relation data. We could have queried the relation data along with the bookings, but that would cause unnecessary queries to the database.
-    // Because Prisma is also going to query the select relation data sequentially, we are fine querying it separately here as it would be just 1 query instead of 4
-    log.info(
-      `fetching all bookings for ${user.id}`,
-      safeStringify({
-        ids: plainBookings.map((booking) => booking.id),
-        filters,
-        orderBy,
-        take,
-        skip,
-      })
-    );
-
-    const checkIfUserIsHost = (userId: number, booking: (typeof plainBookings)[number]) => {
-      if (booking.user?.id === userId) {
-        return true;
-      }
-
-      if (!booking.eventType?.hosts || booking.eventType.hosts.length === 0) {
-        return false;
-      }
-
-      const attendeeEmails = new Set(booking.attendees.map((attendee) => attendee.email));
-
-      return booking.eventType.hosts.some(({ user: hostUser }) => {
-        return hostUser?.id === userId && attendeeEmails.has(hostUser.email);
-      });
-    };
-
-    for (const booking of plainBookings) {
-      // If seats are enabled, the event is not set to show attendees, and the current user is not the host, filter out attendees who are not the current user
-      if (
-        booking.seatsReferences.length &&
-        !booking.eventType?.seatsShowAttendees &&
-        !checkIfUserIsHost(user.id, booking)
-      ) {
-        booking.attendees = booking.attendees.filter((attendee) => attendee.email === user.email);
-      }
-    }
-
-    const fromRescheduleUids = Array.from(
-      new Set(plainBookings.map((b) => b.fromReschedule).filter((uid): uid is string => Boolean(uid)))
-    );
-
-    const [rescheduledBookings, enrichedPlainBookings] = await Promise.all([
-      fromRescheduleUids.length > 0
-        ? prisma.booking.findMany({
-            where: {
-              uid: {
-                in: fromRescheduleUids,
-              },
-            },
-            select: {
-              uid: true,
-              rescheduledBy: true,
-            },
-          })
-        : Promise.resolve([]),
-      enrichAttendeesWithUserData(plainBookings, kysely),
-    ]);
-
-    const reschedulerByUid = new Map(rescheduledBookings.map((b) => [b.uid, b.rescheduledBy]));
-
-    return enrichedPlainBookings.map((booking) => ({
-      ...booking,
-      rescheduler: booking.fromReschedule ? (reschedulerByUid.get(booking.fromReschedule) ?? null) : null,
-      eventType: {
-        ...booking.eventType,
-        recurringEvent: parseRecurringEvent(booking.eventType?.recurringEvent),
-        eventTypeColor: parseEventTypeColor(booking.eventType?.eventTypeColor),
-        price: booking.eventType?.price || 0,
-        currency: booking.eventType?.currency || "usd",
-        metadata: EventTypeMetaDataSchema.parse(booking.eventType?.metadata || {}),
-      },
-      startTime: booking.startTime.toISOString(),
-      endTime: booking.endTime.toISOString(),
-    }));
-  };
-
-  const [enrichedBookings, totalCountRow, recurringInfoRows] = await Promise.all([
-    fetchEnrichedBookings(),
+  const [bookingsFromUnionResult, totalCountRow, recurringInfoRows] = await Promise.all([
+    kysely.executeQuery(getBookingsUnionCompiled),
     kysely
       .selectFrom(queryUnion.as("union_subquery"))
       .select(({ fn }) => fn.count("union_subquery.id").distinct().as("bookingCount"))
@@ -685,7 +398,214 @@ export async function getBookings({
     }),
   ]);
 
+  const bookingsFromUnion = bookingsFromUnionResult.rows;
   const totalCount = Number(totalCountRow?.bookingCount ?? 0);
+
+  const plainBookings = !(bookingsFromUnion?.length === 0)
+    ? await kysely
+        .selectFrom("Booking")
+        .where(
+          "id",
+          "in",
+          bookingsFromUnion.map((booking) => booking.id)
+        )
+        .select((eb) => [
+          "Booking.id",
+          "Booking.title",
+          "Booking.userPrimaryEmail",
+          "Booking.description",
+          "Booking.customInputs",
+          "Booking.startTime",
+          "Booking.createdAt",
+          "Booking.updatedAt",
+          "Booking.endTime",
+          "Booking.metadata",
+          "Booking.uid",
+          eb
+            .cast<Prisma.JsonValue>(
+              // Target TypeScript type
+              eb.ref("Booking.responses"), // Source column
+              "jsonb" // Target SQL type
+            )
+            .as("responses"),
+          "Booking.recurringEventId",
+          "Booking.location",
+          eb
+            .cast<BookingStatus>(
+              eb
+                .case()
+                .when("Booking.status", "=", "cancelled")
+                .then(BookingStatus.CANCELLED)
+                .when("Booking.status", "=", "accepted")
+                .then(BookingStatus.ACCEPTED)
+                .when("Booking.status", "=", "rejected")
+                .then(BookingStatus.REJECTED)
+                .when("Booking.status", "=", "pending")
+                .then(BookingStatus.PENDING)
+                .when("Booking.status", "=", "awaiting_host")
+                .then(BookingStatus.AWAITING_HOST)
+                .else(BookingStatus.PENDING)
+                .end(), // End of CASE expression
+              "varchar"
+            )
+            .as("status"),
+          "Booking.paid",
+          "Booking.fromReschedule",
+          "Booking.rescheduled",
+          "Booking.rescheduledBy",
+          "Booking.cancelledBy",
+          "Booking.isRecorded",
+          "Booking.cancellationReason",
+          "Booking.rejectionReason",
+          jsonObjectFrom(
+            eb
+              .selectFrom("App_RoutingForms_FormResponse")
+              .select("id")
+              .whereRef("App_RoutingForms_FormResponse.routedToBookingUid", "=", "Booking.uid")
+          ).as("routedFromRoutingFormReponse"),
+          jsonObjectFrom(
+            eb
+              .selectFrom("EventType")
+              .select((eb) => [
+                "EventType.slug",
+                "EventType.id",
+                "EventType.title",
+                "EventType.eventName",
+                "EventType.price",
+                "EventType.recurringEvent",
+                "EventType.currency",
+                "EventType.metadata",
+                "EventType.disableGuests",
+                "EventType.bookingFields",
+                "EventType.seatsPerTimeSlot",
+                "EventType.seatsShowAttendees",
+                "EventType.seatsShowAvailabilityCount",
+                "EventType.eventTypeColor",
+                "EventType.customReplyToEmail",
+                "EventType.allowReschedulingPastBookings",
+                "EventType.hideOrganizerEmail",
+                "EventType.disableCancelling",
+                "EventType.disableRescheduling",
+                "EventType.minimumRescheduleNotice",
+                "EventType.teamId",
+                "EventType.parentId",
+                eb
+                  .cast<SchedulingType | null>(
+                    eb
+                      .case()
+                      .when("EventType.schedulingType", "=", "roundRobin")
+                      .then(SchedulingType.ROUND_ROBIN)
+                      .when("EventType.schedulingType", "=", "collective")
+                      .then(SchedulingType.COLLECTIVE)
+                      .when("EventType.schedulingType", "=", "managed")
+                      .then(SchedulingType.MANAGED)
+                      .else(null)
+                      .end(),
+                    "varchar" // Or 'text' - use the actual SQL data type
+                  )
+                  .as("schedulingType"),
+                jsonArrayFrom(
+                  eb
+                    .selectFrom("Host")
+                    .select((eb) => [
+                      "Host.userId",
+                      jsonObjectFrom(
+                        eb
+                          .selectFrom("users")
+                          .select(["users.id", "users.email"])
+                          .whereRef("Host.userId", "=", "users.id")
+                      ).as("user"),
+                    ])
+                    .whereRef("Host.eventTypeId", "=", "EventType.id")
+                ).as("hosts"),
+                "EventType.length",
+                jsonObjectFrom(
+                  eb
+                    .selectFrom("Team")
+                    .select(["Team.id", "Team.name", "Team.slug"])
+                    .whereRef("EventType.teamId", "=", "Team.id")
+                ).as("team"),
+                jsonArrayFrom(
+                  eb
+                    .selectFrom("HostGroup")
+                    .select(["HostGroup.id", "HostGroup.name"])
+                    .whereRef("HostGroup.eventTypeId", "=", "EventType.id")
+                ).as("hostGroups"),
+              ])
+              .whereRef("EventType.id", "=", "Booking.eventTypeId")
+          ).as("eventType"),
+          jsonArrayFrom(
+            eb
+              .selectFrom("BookingReference")
+              .selectAll()
+              .whereRef("BookingReference.bookingId", "=", "Booking.id")
+          ).as("references"),
+          jsonArrayFrom(
+            eb
+              .selectFrom("Payment")
+              .select([
+                "Payment.paymentOption",
+                "Payment.amount",
+                "Payment.currency",
+                "Payment.success",
+                "Payment.appId",
+                "Payment.refunded",
+              ])
+              .whereRef("Payment.bookingId", "=", "Booking.id")
+          ).as("payment"),
+          jsonObjectFrom(
+            eb
+              .selectFrom("users")
+              .select([
+                "users.id",
+                "users.name",
+                "users.email",
+                "users.avatarUrl",
+                "users.username",
+                "users.timeZone",
+              ])
+              .whereRef("Booking.userId", "=", "users.id")
+          ).as("user"),
+          jsonArrayFrom(
+            eb.selectFrom("Attendee").selectAll().whereRef("Attendee.bookingId", "=", "Booking.id")
+          ).as("attendees"),
+          jsonArrayFrom(
+            eb
+              .selectFrom("BookingSeat")
+              .select((eb) => [
+                "BookingSeat.referenceUid",
+                jsonObjectFrom(
+                  eb
+                    .selectFrom("Attendee")
+                    .select(["Attendee.email"])
+                    .whereRef("BookingSeat.attendeeId", "=", "Attendee.id")
+                ).as("attendee"),
+              ])
+              .whereRef("BookingSeat.bookingId", "=", "Booking.id")
+          ).as("seatsReferences"),
+          jsonArrayFrom(
+            eb
+              .selectFrom("AssignmentReason")
+              .selectAll()
+              .whereRef("AssignmentReason.bookingId", "=", "Booking.id")
+              .orderBy("AssignmentReason.createdAt", "asc")
+          ).as("assignmentReasonSortedByCreatedAt"),
+          jsonObjectFrom(
+            eb
+              .selectFrom("BookingReport")
+              .select([
+                "BookingReport.id",
+                "BookingReport.reportedById",
+                "BookingReport.reason",
+                "BookingReport.description",
+                "BookingReport.createdAt",
+              ])
+              .whereRef("BookingReport.bookingUid", "=", "Booking.uid")
+          ).as("report"),
+        ])
+        .orderBy(orderBy.key, orderBy.order)
+        .execute()
+    : [];
 
   const recurringInfoMap = new Map<
     string,
@@ -700,7 +620,7 @@ export async function getBookings({
   >();
 
   for (const curr of recurringInfoRows) {
-    if (!curr.recurringEventId) {
+    if (curr.recurringEventId === null) {
       continue;
     }
     let entry = recurringInfoMap.get(curr.recurringEventId);
@@ -728,6 +648,84 @@ export async function getBookings({
       [key: string]: Date[];
     };
   }[] = Array.from(recurringInfoMap.values());
+
+  // Now enrich bookings with relation data. We could have queried the relation data along with the bookings, but that would cause unnecessary queries to the database.
+  // Because Prisma is also going to query the select relation data sequentially, we are fine querying it separately here as it would be just 1 query instead of 4
+  log.info(
+    `fetching all bookings for ${user.id}`,
+    safeStringify({
+      ids: plainBookings.map((booking) => booking.id),
+      filters,
+      orderBy,
+      take,
+      skip,
+    })
+  );
+
+  const checkIfUserIsHost = (userId: number, booking: (typeof plainBookings)[number]) => {
+    if (booking.user?.id === userId) {
+      return true;
+    }
+
+    if (!booking.eventType?.hosts || booking.eventType.hosts.length === 0) {
+      return false;
+    }
+
+    const attendeeEmails = new Set(booking.attendees.map((attendee) => attendee.email));
+
+    return booking.eventType.hosts.some(({ user: hostUser }) => {
+      return hostUser?.id === userId && attendeeEmails.has(hostUser.email);
+    });
+  };
+
+  for (const booking of plainBookings) {
+    // If seats are enabled, the event is not set to show attendees, and the current user is not the host, filter out attendees who are not the current user
+    if (
+      booking.seatsReferences.length &&
+      !booking.eventType?.seatsShowAttendees &&
+      !checkIfUserIsHost(user.id, booking)
+    ) {
+      booking.attendees = booking.attendees.filter((attendee) => attendee.email === user.email);
+    }
+  }
+
+  const fromRescheduleUids = Array.from(
+    new Set(plainBookings.map((b) => b.fromReschedule).filter((uid): uid is string => Boolean(uid)))
+  );
+
+  const [rescheduledBookings, enrichedPlainBookings] = await Promise.all([
+    fromRescheduleUids.length > 0
+      ? prisma.booking.findMany({
+          where: {
+            uid: {
+              in: fromRescheduleUids,
+            },
+          },
+          select: {
+            uid: true,
+            rescheduledBy: true,
+          },
+        })
+      : Promise.resolve([]),
+    enrichAttendeesWithUserData(plainBookings, kysely),
+  ]);
+
+  const reschedulerByUid = new Map(rescheduledBookings.map((b) => [b.uid, b.rescheduledBy]));
+
+  const enrichedBookings = enrichedPlainBookings.map((booking) => ({
+    ...booking,
+    rescheduler: booking.fromReschedule ? (reschedulerByUid.get(booking.fromReschedule) ?? null) : null,
+    eventType: {
+      ...booking.eventType,
+      recurringEvent: parseRecurringEvent(booking.eventType?.recurringEvent),
+      eventTypeColor: parseEventTypeColor(booking.eventType?.eventTypeColor),
+      price: booking.eventType?.price || 0,
+      currency: booking.eventType?.currency || "usd",
+      metadata: EventTypeMetaDataSchema.parse(booking.eventType?.metadata || {}),
+    },
+    startTime: booking.startTime.toISOString(),
+    endTime: booking.endTime.toISOString(),
+  }));
 
   return { bookings: enrichedBookings, recurringInfo, totalCount };
 }
