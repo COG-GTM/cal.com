@@ -118,6 +118,7 @@ describe("getBookings - PBAC Permission Checks", () => {
     },
     booking: {
       findUnique: vi.fn(),
+      findMany: vi.fn(),
       groupBy: vi.fn(),
     },
     $queryRaw: vi.fn().mockResolvedValue([]),
@@ -473,6 +474,125 @@ describe("getBookings - PBAC Permission Checks", () => {
       // instead of fn.countAll() to ensure duplicates from UNION ALL
       // are not counted multiple times
       expect(mockKysely._mockQueryBuilder.executeTakeFirst).toHaveBeenCalled();
+    });
+  });
+
+  describe("Batched rescheduler lookup and single-query recurringInfo aggregation", () => {
+    it("should batch fromReschedule lookups into one findMany query", async () => {
+      mockGetTeamIdsWithPermission.mockResolvedValue([]);
+      mockPrisma.booking.groupBy = vi.fn().mockResolvedValue([]);
+      mockPrisma.booking.findMany = vi
+        .fn()
+        .mockResolvedValue([{ uid: "orig-1", rescheduledBy: "guest@example.com" }]);
+
+      const startTime = new Date("2026-12-10T10:00:00.000Z");
+      const endTime = new Date("2026-12-10T10:30:00.000Z");
+
+      mockKysely.executeQuery = vi.fn().mockResolvedValue({
+        rows: [
+          { id: 1, startTime, endTime, createdAt: startTime, updatedAt: startTime },
+          { id: 2, startTime, endTime, createdAt: startTime, updatedAt: startTime },
+          { id: 3, startTime, endTime, createdAt: startTime, updatedAt: startTime },
+        ],
+      });
+
+      const makePlain = (id: number, fromReschedule: string | null) => ({
+        id,
+        uid: `b-${id}`,
+        title: `Booking ${id}`,
+        startTime,
+        endTime,
+        fromReschedule,
+        seatsReferences: [],
+        attendees: [],
+        eventType: {
+          recurringEvent: null,
+          eventTypeColor: null,
+          price: 0,
+          currency: "usd",
+          metadata: {},
+          hosts: [],
+        },
+        user: { id: 1, email: "user@example.com" },
+      });
+
+      mockKysely._mockQueryBuilder.execute = vi
+        .fn()
+        .mockResolvedValueOnce([makePlain(1, "orig-1"), makePlain(2, "orig-missing"), makePlain(3, "orig-1")])
+        .mockResolvedValueOnce([]);
+
+      const result = await getBookings({
+        user: mockUser,
+        prisma: mockPrisma,
+        kysely: mockKysely as unknown as Kysely<DB>,
+        bookingListingByStatus: ["upcoming"],
+        filters: {},
+        take: 10,
+        skip: 0,
+      });
+
+      expect(mockPrisma.booking.findUnique).not.toHaveBeenCalled();
+      expect(mockPrisma.booking.findMany).toHaveBeenCalledTimes(1);
+      expect(mockPrisma.booking.findMany).toHaveBeenCalledWith({
+        where: { uid: { in: ["orig-1", "orig-missing"] } },
+        select: { uid: true, rescheduledBy: true },
+      });
+      expect(result.bookings.map((b) => b.rescheduler)).toEqual([
+        "guest@example.com",
+        null,
+        "guest@example.com",
+      ]);
+    });
+
+    it("should aggregate recurringInfo in a single groupBy query", async () => {
+      mockGetTeamIdsWithPermission.mockResolvedValue([]);
+      const d1 = new Date("2026-12-01T10:00:00.000Z");
+      const d2 = new Date("2026-12-08T10:00:00.000Z");
+      const d3 = new Date("2026-12-15T10:00:00.000Z");
+
+      mockPrisma.booking.groupBy = vi.fn().mockResolvedValue([
+        { recurringEventId: "rec-a", status: "ACCEPTED", startTime: d2, _count: { recurringEventId: 2 } },
+        { recurringEventId: "rec-a", status: "CANCELLED", startTime: d1, _count: { recurringEventId: 1 } },
+        { recurringEventId: "rec-b", status: "PENDING", startTime: d3, _count: { recurringEventId: 1 } },
+      ]);
+
+      const result = await getBookings({
+        user: mockUser,
+        prisma: mockPrisma,
+        kysely: mockKysely as unknown as Kysely<DB>,
+        bookingListingByStatus: ["upcoming"],
+        filters: {},
+        take: 10,
+        skip: 0,
+      });
+
+      expect(mockPrisma.booking.groupBy).toHaveBeenCalledTimes(1);
+      expect(result.recurringInfo).toEqual([
+        {
+          recurringEventId: "rec-a",
+          count: 3,
+          firstDate: d1,
+          bookings: {
+            ACCEPTED: [d2],
+            CANCELLED: [d1],
+            REJECTED: [],
+            PENDING: [],
+            AWAITING_HOST: [],
+          },
+        },
+        {
+          recurringEventId: "rec-b",
+          count: 1,
+          firstDate: d3,
+          bookings: {
+            ACCEPTED: [],
+            CANCELLED: [],
+            REJECTED: [],
+            PENDING: [d3],
+            AWAITING_HOST: [],
+          },
+        },
+      ]);
     });
   });
 });
